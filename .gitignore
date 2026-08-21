@@ -1,0 +1,26 @@
+# Зависимости
+node_modules/
+
+# Токены и секреты
+.ght-token
+.env
+.env.*
+*.pem
+*.key
+
+# Логи
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Системное
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Отчёты и временные файлы
+report-*.html
+tmp/
