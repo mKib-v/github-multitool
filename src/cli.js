@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * GitHub Multitool — CLI с 50+ командами для разработчиков.
+ * GitHub Multitool — CLI с 60+ командами для разработчиков.
  * Без внешних зависимостей: только Node.js built-ins.
  */
 
@@ -640,7 +640,7 @@ function cmdInit() {
     if (!fs.existsSync(f)) { fs.writeFileSync(f, c); u.ok(`Создан ${f}`); }
     else u.warn(`${f} уже существует — пропущен.`);
   }
-  u.info('Совет: затем выполните ght git init');
+  u.info('Совет: затем выполните git init и сделайте первый коммит.');
 }
 
 function cmdGitignore() {
@@ -1004,7 +1004,7 @@ async function cmdRateReset() {
   const core = res.resources.core;
   const d = new Date((core.reset + 10) * 1000);
   u.info(`Лимит core сбросится: ${d.toLocaleString('ru-RU')}`);
-  u.info('Настроить переменную окружения GH_TOKEN для другой учётки — и лимит будет отдельным.');
+  u.info('Настроить переменную окружения GH_TOKEN для другой учётной записи — и лимит будет отдельным.');
 }
 
 async function cmdContributorsFind() {
@@ -1065,7 +1065,7 @@ async function cmdCleanupBranches() {
   if (!merged.length) return u.warn('Смёрженных веток нет.');
   u.title(`Смёрженные ветки (${merged.length}):`);
   for (const b of merged) console.log(`  ${b.name}`);
-  u.info(`Для удаления: ght repo branches-delete ${owner}/${repo}`);
+  u.info(`Для удаления: ght branches-delete ${owner}/${repo}`);
 }
 
 async function cmdBranchesDelete() {
