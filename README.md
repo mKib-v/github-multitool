@@ -1,94 +1,98 @@
 # 🛠 GitHub Multitool
 
-**60+ команд в одном CLI для разработчиков GitHub.** Репозитории, issues, pull requests, Actions, релизы, генераторы файлов, HTML-отчёты и многое другое — без единой внешней зависимости, только Node.js.
+**60+ commands in one CLI for GitHub developers.** Repositories, issues, pull requests, Actions, releases, file generators, HTML reports and much more — zero external dependencies, just Node.js.
 
-[![License](https://img.shields.io/github/license/yourname/github-multitool)](LICENSE)
+[![License](https://img.shields.io/github/license/mKib-v/github-multitool)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D18-green)](package.json)
-![Без зависимостей](https://img.shields.io/badge/dependencies-0-brightgreen)
+![No dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
 
 ---
 
-## ✨ Возможности
+## ✨ Features
 
-| Категория | Команды |
+| Category | Commands |
 |---|---|
-| 🔐 Авторизация | `auth set`, `auth remove`, `auth status` |
-| 👤 Профиль и статистика | `profile`, `stats`, `events`, `report user` |
-| 📦 Репозитории | `repo create/delete/view/list/search/fork/topics/rename/clone/contributors/tree` |
+| 🔐 Auth | `auth set`, `auth remove`, `auth status` |
+| 👤 Profile & stats | `profile`, `stats`, `events`, `report user` |
+| 📦 Repositories | `repo create/delete/view/list/search/fork/topics/rename/clone/contributors/tree` |
 | 🐛 Issues | `issue create/list/close/open/view/comment/assign/search` |
 | 🔀 Pull requests | `pr list/create/merge/close/review/diff/check` |
 | 📝 Gists | `gist create/list/delete` |
 | ⚙️ Actions | `actions list/rerun/cancel/logs` |
-| 🏷 Релизы | `release create/list` |
-| ⭐ Соц. функции | `star`, `unstar`, `watch`, `unwatch`, `follow`, `unfollow` |
-| 📄 Генераторы файлов | `init`, `gitignore`, `readme`, `license`, `issue-templates`, `security`, `contributing`, `workflow` |
-| 📊 Отчёты | `report repo`, `report user`, `report top` (HTML) |
-| 🔍 Поиск и тренды | `trending`, `code search`, `contributors find` |
-| 🧹 Уборка | `cleanup-branches`, `branches-delete`, `todo` |
-| ⚡ Полезное | `rate-limit`, `rate-reset`, `weekly`, `badge` |
+| 🏷 Releases | `release create/list` |
+| ⭐ Social | `star`, `unstar`, `watch`, `unwatch`, `follow`, `unfollow` |
+| 📄 Generators | `init`, `gitignore`, `readme`, `license`, `issue-templates`, `security`, `contributing`, `workflow` |
+| 📊 Reports | `report repo`, `report user`, `report top` (HTML) |
+| 🔍 Search & trends | `trending`, `code search`, `contributors find` |
+| 🧹 Cleanup | `cleanup-branches`, `branches-delete`, `todo` |
+| ⚡ Utilities | `rate-limit`, `rate-reset`, `weekly`, `badge` |
 
-## 🚀 Установка
+## 🚀 Installation
 
 ```bash
-# 1. Склонируйте
-git clone https://github.com/yourname/github-multitool.git
+# 1. Clone
+git clone https://github.com/mKib-v/github-multitool.git
 cd github-multitool
 
-# 2. Сделайте команду доступной (опционально)
-npm link        # или: npm install -g .
+# 2. Make the command available (optional)
+npm link        # or: npm install -g .
 ```
 
-## 🔑 Авторизация
+## 🔑 Authentication
 
-Получите токен: **GitHub → Settings → Developer settings → Personal access tokens → Generate new token** (нужны права `repo`, `workflow`, `gist`).
+Get a token: **GitHub → Settings → Developer settings → Personal access tokens → Generate new token** (scopes: `repo`, `workflow`, `gist`).
 
 ```bash
-ght auth set ghp_ваш_токен     # сохранит токен в .ght-token (в .gitignore)
-ght auth status                # проверка
+ght auth set ghp_your_token     # saves token to .ght-token (already in .gitignore)
+ght auth status                 # check
 ```
 
-> ⚠️ Никогда не публикуйте токен в коде или коммитах! Файл `.ght-token` уже в `.gitignore`.
+> ⚠️ Never commit your token! The `.ght-token` file is already in `.gitignore`.
 
-## 📖 Примеры использования
+## 📖 Usage examples
 
 ```bash
-# Создать репозиторий
-ght repo create my-app --desc "Моё приложение" --private
+# Create a repository
+ght repo create my-app --desc "My app" --private
 
-# Найти что-нибудь интересное
+# Search interesting stuff
 ght repos search "machine learning" --lang python --stars ">500"
 
-# Создать issue
-ght issue create owner/repo "Найден баг" --body "При воспроизведении..." --label bug
+# Create an issue
+ght issue create owner/repo "Found a bug" --body "Steps to reproduce..." --label bug
 
-# Смёржить PR squash-ом
+# Squash-merge a PR
 ght pr merge owner/repo 12 --method squash
 
-# Создать релиз
-ght release create owner/repo v1.0.0 --name "Первый релиз" --notes "Много фиксов"
+# Create a release
+ght release create owner/repo v1.0.0 --name "First release" --notes "Many fixes"
 
-# Сгенерировать README и лицензию
-ght readme --name my-app --desc "Крутой проект" --badges
-ght license --type mit --holder "Ваше Имя"
+# Generate README and license
+ght readme --name my-app --desc "Cool project" --badges
+ght license --type mit --holder "Your Name"
 
-# HTML-отчёт по репозиторию
+# HTML report for a repo
 ght report repo owner/repo     # → report-repo.html
 
-# Тренды GitHub за неделю
+# Weekly GitHub trends
 ght trending --period weekly
 
-# Удалить смёрженные ветки
+# Delete merged branches
 ght cleanup-branches owner/repo
 ght branches-delete owner/repo old-branch-1 old-branch-2
 ```
 
-## 🤝 Как внести вклад
+## 🤝 Contributing
 
-1. Форкните репозиторий
-2. Создайте ветку: `git checkout -b feature/awesome`
-3. Внесите изменения и добавьте команду в `COMMANDS` (src/cli.js)
-4. Откройте Pull Request
+1. Fork the repository
+2. Create a branch: `git checkout -b feature/awesome`
+3. Make changes and add a command to `COMMANDS` (src/cli.js)
+4. Open a Pull Request
 
-## 📄 Лицензия
+## 💖 Support
 
-MIT — свободно используйте, модифицируйте и распространяйте.
+If you find this tool useful, consider sponsoring: https://github.com/sponsors/mKib-v
+
+## 📄 License
+
+MIT — free to use, modify and distribute.
