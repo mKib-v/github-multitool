@@ -27,6 +27,7 @@ function request(method, url, opts = {}) {
     };
     if (cfg.token) headers['Authorization'] = `Bearer ${cfg.token}`;
     if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+    else if (opts.rawBody !== undefined) headers['Content-Type'] = opts.contentType || 'application/octet-stream';
 
     const parsed = new URL(url.startsWith('http') ? url : cfg.baseUrl + url);
     const req = https.request(
@@ -52,7 +53,8 @@ function request(method, url, opts = {}) {
     );
     req.on('timeout', () => req.destroy(new Error('Таймаут запроса к API GitHub')));
     req.on('error', reject);
-    if (opts.body !== undefined) req.write(JSON.stringify(opts.body));
+    if (opts.rawBody !== undefined) req.write(opts.rawBody);
+    else if (opts.body !== undefined) req.write(JSON.stringify(opts.body));
     req.end();
   });
 }
@@ -106,4 +108,15 @@ function checkToken() {
   return cfg.token;
 }
 
-module.exports = { GitHubError, request, api, paginate, get, post, patch, del, put, checkToken };
+/** Загрузить файл как ассет релиза (raw body, multipart не требуется). */
+async function uploadAsset(owner, repo, releaseId, filePath) {
+  const fs = require('fs');
+  const path = require('path');
+  const name = path.basename(filePath);
+  const buf = fs.readFileSync(filePath);
+  const url = `/repos/${owner}/${repo}/releases/${releaseId}/assets?name=${encodeURIComponent(name)}`;
+  const res = await request('POST', url, { rawBody: buf, contentType: 'application/octet-stream' });
+  return res.data;
+}
+
+module.exports = { GitHubError, request, api, paginate, get, post, patch, del, put, checkToken, uploadAsset };

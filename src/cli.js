@@ -7,13 +7,13 @@
 
 const fs = require('fs');
 const path = require('path');
-const { checkToken, get, post, patch, del, put, paginate, GitHubError } = require('./api');
-const { saveToken, clearToken, loadConfig } = require('./config');
+const { checkToken, get, post, patch, del, put, paginate, GitHubError, uploadAsset } = require('./api');
+const { saveToken, clearToken, loadConfig, getConfig, setConfig } = require('./config');
 const gen = require('./generators');
 const report = require('./report');
 const u = require('./utils');
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 
 /* ================================================================
  * ВСПОМОГАТЕЛЬНЫЕ
@@ -36,7 +36,14 @@ function fmtList(items) {
 }
 function askRepo(label) {
   const inp = process.argv[process.argv.indexOf(label) + 1];
-  return repoParts(inp);
+  if (inp && !inp.startsWith('--')) return repoParts(inp);
+  // Фолбэк на дефолтный репозиторий из конфига: ght config set repo OWNER/REPO
+  const def = getConfig('repo');
+  if (def) {
+    u.info(`Репозиторий не указан, использую дефолтный: ${def}`);
+    return repoParts(def);
+  }
+  throw new Error('Укажите OWNER/REPO или задайте дефолтный: ght config set repo OWNER/REPO');
 }
 
 /* ================================================================
@@ -1104,6 +1111,373 @@ async function cmdEvents() {
 }
 
 /* ================================================================
+ * КОМАНДЫ — ACTIONS (расширение)
+ * ================================================================ */
+
+async function cmdActionsDispatch() {
+  checkToken();
+  const { owner, repo } = askRepo('dispatch');
+  const id = process.argv[process.argv.indexOf('dispatch') + 1];
+  if (!id) return u.error('Использование: ght actions dispatch OWNER/REPO <workflow_id|file> [--ref main] [--inputs JSON]');
+  let ref = arg('ref', 'main');
+  let workflowId = id;
+  if (!/^\d+$/.test(id)) {
+    const wfs = await get(`/repos/${owner}/${repo}/actions/workflows`, { params: { per_page: 100 } });
+    const wf = wfs.workflows.find(w => w.path === id || w.name === id);
+    if (!wf) return u.error('Workflow "' + id + '" не найден.');
+    workflowId = wf.id;
+  }
+  let inputs = {};
+  const raw = arg('inputs', '');
+  if (raw) { try { inputs = JSON.parse(raw); } catch { return u.error('--inputs должен быть JSON-строкой.'); } }
+  await post(`/repos/${owner}/${repo}/actions/workflows/${workflowId}/dispatches`, { body: { ref, inputs } });
+  u.ok(`Workflow ${id} запущен на ветке ${ref}.`);
+}
+
+async function cmdActionsArtifacts() {
+  const { owner, repo } = askRepo('artifacts');
+  const res = await get(`/repos/${owner}/${repo}/actions/artifacts`, { params: { per_page: arg('limit', 30) } });
+  const arts = res.artifacts || [];
+  if (!arts.length) return u.warn('Артефактов нет.');
+  u.title(`Артефакты ${owner}/${repo}:`);
+  for (const a of arts) {
+    const expired = a.expired ? u.color('(expired)', 'red') : '';
+    console.log(`  ${u.color(a.id, 'cyan')}  ${u.truncate(a.name, 40).padEnd(42)} ${u.prettyBytes(a.size_in_bytes)} ${u.color(u.relativeTime(a.created_at), 'dim')} ${expired}`);
+  }
+}
+
+async function cmdActionsWorkflows() {
+  const { owner, repo } = askRepo('workflows');
+  const res = await get(`/repos/${owner}/${repo}/actions/workflows`, { params: { per_page: 100 } });
+  const wfs = res.workflows || [];
+  if (!wfs.length) return u.warn('Workflow-файлов нет.');
+  u.title(`Workflows ${owner}/${repo}:`);
+  for (const w of wfs) {
+    const state = w.state === 'active' ? u.color('active', 'green') : u.color(w.state, 'yellow');
+    console.log(`  ${u.color(w.id, 'cyan')}  ${u.truncate(w.name, 30).padEnd(32)} ${state.padEnd(10)} ${u.color(w.path, 'dim')}`);
+  }
+}
+
+async function cmdActionsSecretsList() {
+  const { owner, repo } = askRepo('secrets');
+  const res = await get(`/repos/${owner}/${repo}/actions/secrets`, { params: { per_page: 100 } });
+  const secs = res.secrets || [];
+  if (!secs.length) return u.warn('Секретов нет.');
+  u.title(`Секреты Actions ${owner}/${repo}:`);
+  for (const s of secs) {
+    console.log(`  ${u.color(s.name, 'cyan').padEnd(30)} обновлён ${u.color(u.relativeTime(s.updated_at), 'dim')}`);
+  }
+}
+
+async function cmdActionsSecretsSet() {
+  checkToken();
+  const { owner, repo } = askRepo('set');
+  const name = arg('name', null);
+  const value = arg('value', null);
+  if (!name || !value) return u.error('Использование: ght actions secrets set OWNER/REPO --name NAME --value VALUE');
+  await put(`/repos/${owner}/${repo}/actions/secrets/${name}`, { body: { encrypted_value: Buffer.from(value).toString('base64'), key_id: null } });
+  u.ok(`Секрет ${name} установлен.`);
+}
+
+async function cmdActionsDownload() {
+  const { owner, repo } = askRepo('download');
+  const id = process.argv[process.argv.indexOf('download') + 1];
+  if (!id) return u.error('Использование: ght actions download OWNER/REPO <artifact_id> [--out файл.zip]');
+  const res = await get(`/repos/${owner}/${repo}/actions/artifacts/${id}/zip`, {});
+  const out = arg('out', `artifact-${id}.zip`);
+  fs.writeFileSync(out, Buffer.from(res));
+  u.ok(`Артефакт сохранён: ${out}`);
+}
+
+/* ================================================================
+ * КОМАНДЫ — ТЕГИ И ВЕТКИ
+ * ================================================================ */
+
+async function cmdTagList() {
+  const { owner, repo } = askRepo('list');
+  const tags = await paginate('GET', `/repos/${owner}/${repo}/tags`, { params: { per_page: 100 } }, 5);
+  if (!tags.length) return u.warn('Тегов нет.');
+  u.title(`Теги ${owner}/${repo}:`);
+  for (const t of tags) {
+    console.log(`  ${u.color(t.name, 'cyan')}  ${u.color(t.commit.sha.slice(0, 7), 'dim')}`);
+  }
+}
+
+async function cmdTagCreate() {
+  checkToken();
+  const { owner, repo } = askRepo('create');
+  const tag = process.argv[process.argv.indexOf('create') + 1];
+  if (!tag) return u.error('Использование: ght tag create OWNER/REPO <tag> [--sha <sha>]');
+  const sha = arg('sha', null);
+  let target = sha;
+  if (!target) {
+    const r = await get(`/repos/${owner}/${repo}`);
+    const ref = await get(`/repos/${owner}/${repo}/git/ref/heads/${r.default_branch}`);
+    target = ref.object.sha;
+  }
+  await post(`/repos/${owner}/${repo}/git/refs`, { body: { ref: `refs/tags/${tag}`, sha: target } });
+  u.ok(`Тег ${tag} создан (${target.slice(0, 7)}).`);
+}
+
+async function cmdBranchCreate() {
+  checkToken();
+  const { owner, repo } = askRepo('create');
+  const name = process.argv[process.argv.indexOf('create') + 1];
+  if (!name) return u.error('Использование: ght branch create OWNER/REPO <name> [--from main]');
+  const from = arg('from', 'main');
+  const ref = await get(`/repos/${owner}/${repo}/git/ref/heads/${from}`);
+  await post(`/repos/${owner}/${repo}/git/refs`, { body: { ref: `refs/heads/${name}`, sha: ref.object.sha } });
+  u.ok(`Ветка ${name} создана от ${from}.`);
+}
+
+async function cmdBranchList() {
+  const { owner, repo } = askRepo('list');
+  const branches = await paginate('GET', `/repos/${owner}/${repo}/branches`, { params: { per_page: 100 } }, 5);
+  if (!branches.length) return u.warn('Веток нет.');
+  u.title(`Ветки ${owner}/${repo}:`);
+  for (const b of branches) {
+    const prot = b.protected ? u.color('🔒', 'yellow') : '';
+    console.log(`  ${prot} ${u.color(b.name, 'cyan')}  ${u.color(b.commit.sha.slice(0, 7), 'dim')}`);
+  }
+}
+
+/* ================================================================
+ * КОМАНДЫ — РЕЛИЗЫ (расширение)
+ * ================================================================ */
+
+async function cmdReleaseView() {
+  const { owner, repo } = askRepo('view');
+  const tag = process.argv[process.argv.indexOf('view') + 1];
+  if (!tag) return u.error('Использование: ght release view OWNER/REPO <tag>');
+  const rels = await get(`/repos/${owner}/${repo}/releases`, { params: { per_page: 100 } });
+  const rel = rels.find(r => r.tag_name === tag);
+  if (!rel) return u.error(`Релиз ${tag} не найден.`);
+  u.title(`Релиз ${tag}`);
+  console.log(`  Имя:         ${rel.name || '—'}`);
+  console.log(`  Опубликован: ${u.prettyDate(rel.published_at)}`);
+  console.log(`  Draft:       ${rel.draft ? 'да' : 'нет'}`);
+  console.log(`  Prerelease:  ${rel.prerelease ? 'да' : 'нет'}`);
+  if (rel.body) console.log(`\n  Описание:\n${rel.body.split('\n').map(l => '    ' + l).join('\n')}`);
+  if (rel.assets && rel.assets.length) {
+    console.log(`\n  Ассеты (${rel.assets.length}):`);
+    for (const a of rel.assets) console.log(`    📎 ${a.name} (${u.prettyBytes(a.size)})`);
+  }
+}
+
+async function cmdReleaseUpload() {
+  checkToken();
+  const { owner, repo } = askRepo('upload');
+  const tag = process.argv[process.argv.indexOf('upload') + 1];
+  const files = process.argv.slice(process.argv.indexOf('upload') + 2).filter(a => !a.startsWith('--'));
+  if (!tag || !files.length) return u.error('Использование: ght release upload OWNER/REPO <tag> file1 file2 ...');
+  const rels = await get(`/repos/${owner}/${repo}/releases`, { params: { per_page: 100 } });
+  const rel = rels.find(r => r.tag_name === tag);
+  if (!rel) return u.error(`Релиз ${tag} не найден.`);
+  for (const f of files) {
+    if (!fs.existsSync(f)) { u.warn(`Файл не найден: ${f}`); continue; }
+    const asset = await uploadAsset(owner, repo, rel.id, f);
+    u.ok(`Загружен ${asset.name} (${u.prettyBytes(asset.size)}).`);
+  }
+}
+
+async function cmdReleaseDelete() {
+  checkToken();
+  const { owner, repo } = askRepo('delete');
+  const tag = process.argv[process.argv.indexOf('delete') + 1];
+  if (!tag) return u.error('Использование: ght release delete OWNER/REPO <tag>');
+  const rels = await get(`/repos/${owner}/${repo}/releases`, { params: { per_page: 100 } });
+  const rel = rels.find(r => r.tag_name === tag);
+  if (!rel) return u.error(`Релиз ${tag} не найден.`);
+  await del(`/repos/${owner}/${repo}/releases/${rel.id}`);
+  u.ok(`Релиз ${tag} удалён.`);
+}
+
+/* ================================================================
+ * КОМАНДЫ — PR (расширение)
+ * ================================================================ */
+
+async function cmdPrFiles() {
+  const { owner, repo } = askRepo('files');
+  const n = process.argv[process.argv.indexOf('files') + 1];
+  if (!n) return u.error('Использование: ght pr files OWNER/REPO <номер>');
+  const files = await paginate('GET', `/repos/${owner}/${repo}/pulls/${n}/files`, { params: { per_page: 100 } }, 5);
+  if (!files.length) return u.warn('Файлов нет.');
+  u.title(`Файлы в PR #${n}:`);
+  let add = 0, del2 = 0;
+  for (const f of files) {
+    const status = u.color(f.status, f.status === 'added' ? 'green' : f.status === 'removed' ? 'red' : 'cyan');
+    console.log(`  ${status.padEnd(8)} +${f.additions} -${f.deletions}  ${f.filename}`);
+    add += f.additions; del2 += f.deletions;
+  }
+  console.log(`\n  Итого: +${add} -${del2}`);
+}
+
+async function cmdPrCheckout() {
+  const { owner, repo } = askRepo('checkout');
+  const n = process.argv[process.argv.indexOf('checkout') + 1];
+  if (!n) return u.error('Использование: ght pr checkout OWNER/REPO <номер>');
+  const execSync = require('child_process').execSync;
+  const branch = `pr-${n}`;
+  u.info(`Переключаюсь на PR #${n} (ветка ${branch})...`);
+  try {
+    execSync(`git fetch origin pull/${n}/head:${branch}`, { stdio: 'inherit' });
+    execSync(`git checkout ${branch}`, { stdio: 'inherit' });
+    u.ok(`Готово: вы на ветке ${branch} (PR #${n}).`);
+  } catch (e) {
+    u.error('Не удалось переключиться. Проверьте, что вы в git-репозитории и есть remote origin.');
+  }
+}
+
+async function cmdPrReviewers() {
+  checkToken();
+  const { owner, repo } = askRepo('reviewers');
+  const n = process.argv[process.argv.indexOf('reviewers') + 1];
+  const adds = (arg('add', '') || '').split(',').filter(Boolean);
+  if (!n || !adds.length) return u.error('Использование: ght pr reviewers OWNER/REPO <номер> --add login1,login2');
+  await post(`/repos/${owner}/${repo}/pulls/${n}/requested_reviewers`, { body: { reviewers: adds } });
+  u.ok(`Запрошено ревью от: ${adds.join(', ')}`);
+}
+
+/* ================================================================
+ * КОМАНДЫ — МЕТКИ
+ * ================================================================ */
+
+async function cmdLabelCreate() {
+  checkToken();
+  const { owner, repo } = askRepo('create');
+  const name = process.argv[process.argv.indexOf('create') + 1];
+  if (!name) return u.error('Использование: ght label create OWNER/REPO <имя> [--color hex] [--desc "..."]');
+  await post(`/repos/${owner}/${repo}/labels`, { body: { name, color: arg('color', 'd73a4a'), description: arg('desc', '') } });
+  u.ok(`Метка ${name} создана.`);
+}
+
+async function cmdIssueLabel() {
+  checkToken();
+  const { owner, repo } = askRepo('label');
+  const n = process.argv[process.argv.indexOf('label') + 1];
+  const labels = (arg('add', '') || '').split(',').filter(Boolean);
+  if (!n || !labels.length) return u.error('Использование: ght issue label OWNER/REPO <номер> --add bug,urgent');
+  await post(`/repos/${owner}/${repo}/issues/${n}/labels`, { body: labels });
+  u.ok(`Метки добавлены: ${labels.join(', ')}`);
+}
+
+async function cmdIssueUnlabel() {
+  checkToken();
+  const { owner, repo } = askRepo('unlabel');
+  const n = process.argv[process.argv.indexOf('unlabel') + 1];
+  const labels = (arg('remove', '') || '').split(',').filter(Boolean);
+  if (!n || !labels.length) return u.error('Использование: ght issue unlabel OWNER/REPO <номер> --remove bug');
+  for (const l of labels) {
+    await del(`/repos/${owner}/${repo}/issues/${n}/labels/${encodeURIComponent(l)}`);
+  }
+  u.ok(`Метки удалены: ${labels.join(', ')}`);
+}
+
+/* ================================================================
+ * КОМАНДЫ — ORGANIZATIONS
+ * ================================================================ */
+
+async function cmdOrgRepos() {
+  const org = process.argv[process.argv.indexOf('repos') + 1];
+  if (!org) return u.error('Использование: ght org repos <org>');
+  const repos = await paginate('GET', `/orgs/${org}/repos`, { params: { per_page: 100, type: 'all' } }, 10);
+  if (!repos.length) return u.warn('Репозиториев нет.');
+  u.title(`Репозитории ${org} (${repos.length}):`);
+  for (const r of repos) {
+    const priv = r.private ? u.color('(private)', 'yellow') : '';
+    console.log(`  ${u.color(r.name, 'cyan').padEnd(30)} ⭐${r.stargazers_count} ${priv}`);
+  }
+}
+
+async function cmdOrgMembers() {
+  const org = process.argv[process.argv.indexOf('members') + 1];
+  if (!org) return u.error('Использование: ght org members <org>');
+  const members = await paginate('GET', `/orgs/${org}/members`, { params: { per_page: 100 } }, 10);
+  if (!members.length) return u.warn('Участников нет.');
+  u.title(`Участники ${org} (${members.length}):`);
+  for (const m of members) console.log(`  ${u.color('@' + m.login, 'cyan')}`);
+}
+
+async function cmdOrgTeams() {
+  const org = process.argv[process.argv.indexOf('teams') + 1];
+  if (!org) return u.error('Использование: ght org teams <org>');
+  const teams = await paginate('GET', `/orgs/${org}/teams`, { params: { per_page: 100 } }, 10);
+  if (!teams.length) return u.warn('Команд нет.');
+  u.title(`Команды ${org} (${teams.length}):`);
+  for (const t of teams) console.log(`  ${u.color(t.name, 'cyan').padEnd(30)} 👥 ${t.members_count || '?'} участников`);
+}
+
+/* ================================================================
+ * КОМАНДЫ — PAGES, ПОЛЬЗОВАТЕЛИ, РАЗНОЕ
+ * ================================================================ */
+
+async function cmdPagesEnable() {
+  checkToken();
+  const { owner, repo } = askRepo('enable');
+  const branch = arg('branch', 'gh-pages');
+  await post(`/repos/${owner}/${repo}/pages`, { body: { source: { branch, path: '/' } } });
+  u.ok(`GitHub Pages включены (${branch}).`);
+}
+
+async function cmdPagesStatus() {
+  const { owner, repo } = askRepo('status');
+  const p = await get(`/repos/${owner}/${repo}/pages`);
+  console.log(`  Статус:     ${u.color(p.status, 'green')}`);
+  console.log(`  Ветка:      ${p.source ? p.source.branch : '—'}`);
+  console.log(`  URL:        ${p.html_url || '—'}`);
+}
+
+async function cmdUserSearch() {
+  const q = process.argv.slice(process.argv.indexOf('search') + 1).filter(a => !a.startsWith('--')).join(' ');
+  if (!q) return u.error('Использование: ght user search "<запрос>"');
+  const res = await get('/search/users', { params: { q, per_page: arg('limit', 15) } });
+  const items = res.items || [];
+  if (!items.length) return u.warn('Никого не найдено.');
+  u.title(`Пользователи по запросу "${q}":`);
+  for (const usr of items) console.log(`  ${u.color('@' + usr.login, 'cyan').padEnd(28)} ⭐${usr.score || 0}`);
+}
+
+async function cmdRepoArchive() {
+  checkToken();
+  const { owner, repo } = askRepo('archive');
+  await patch(`/repos/${owner}/${repo}`, { body: { archived: true } });
+  u.ok(`${owner}/${repo} заархивирован.`);
+}
+
+async function cmdRepoUnarchive() {
+  checkToken();
+  const { owner, repo } = askRepo('unarchive');
+  await patch(`/repos/${owner}/${repo}`, { body: { archived: false } });
+  u.ok(`${owner}/${repo} разархивирован.`);
+}
+
+async function cmdNotifications() {
+  checkToken();
+  const res = await get('/notifications', { params: { per_page: arg('limit', 20) } });
+  if (!res.length) return u.warn('Уведомлений нет.');
+  u.title(`Уведомления (${res.length}):`);
+  for (const n of res) {
+    const reason = u.color('(' + n.reason + ')', 'dim');
+    console.log(`  ${u.color(n.subject.type, 'cyan').padEnd(12)} ${u.truncate(n.subject.title, 55).padEnd(57)} ${reason}  ${u.color(n.repository.full_name, 'dim')}`);
+  }
+}
+
+async function cmdConfigSet() {
+  const key = process.argv[process.argv.indexOf('set') + 1];
+  const value = process.argv[process.argv.indexOf('set') + 2];
+  if (!key || !value) return u.error('Использование: ght config set repo OWNER/REPO');
+  setConfig(key, value);
+  u.ok(`Сохранено: ${key} = ${value}`);
+}
+
+async function cmdConfigShow() {
+  const cfg = loadConfig();
+  console.log('  token:        ' + (cfg.token ? '✓ задан' : '— (не задан)'));
+  console.log('  baseUrl:      ' + cfg.baseUrl);
+  console.log('  default repo: ' + (getConfig('repo') || '—'));
+}
+
+/* ================================================================
  * HELP & DISPATCH
  * ================================================================ */
 
@@ -1145,8 +1519,39 @@ const COMMANDS = [
   ['actions list OWNER/REPO', 'последние запуски Actions'],
   ['actions rerun OWNER/REPO <run_id>', 'перезапустить workflow'],
   ['actions cancel OWNER/REPO <run_id>', 'отменить запуск'],
+  ['actions logs OWNER/REPO <run_id>', 'ссылка на логи'],
+  ['actions dispatch OWNER/REPO <workflow> [--ref] [--inputs]', 'запустить workflow вручную'],
+  ['actions workflows OWNER/REPO', 'список workflow-файлов'],
+  ['actions artifacts OWNER/REPO', 'список артефактов'],
+  ['actions download OWNER/REPO <id> [--out]', 'скачать артефакт'],
+  ['actions secrets list OWNER/REPO', 'список секретов Actions'],
+  ['actions secrets set OWNER/REPO --name --value', 'установить секрет Actions'],
+  ['tag list OWNER/REPO', 'список тегов'],
+  ['tag create OWNER/REPO <tag> [--sha]', 'создать тег'],
+  ['branch create OWNER/REPO <name> [--from]', 'создать ветку'],
+  ['branch list OWNER/REPO', 'список веток'],
   ['release create OWNER/REPO <tag> [--name] [--notes]', 'создать релиз'],
   ['release list OWNER/REPO', 'список релизов'],
+  ['release view OWNER/REPO <tag>', 'просмотр релиза'],
+  ['release upload OWNER/REPO <tag> file...', 'загрузить файлы в релиз'],
+  ['release delete OWNER/REPO <tag>', 'удалить релиз'],
+  ['pr files OWNER/REPO <n>', 'файлы, изменённые в PR'],
+  ['pr checkout OWNER/REPO <n>', 'переключиться на ветку PR'],
+  ['pr reviewers OWNER/REPO <n> --add login', 'запросить ревьюеров'],
+  ['label create OWNER/REPO <имя> [--color]', 'создать метку'],
+  ['issue label OWNER/REPO <n> --add a,b', 'добавить метки к issue'],
+  ['issue unlabel OWNER/REPO <n> --remove a', 'убрать метки с issue'],
+  ['org repos <org>', 'репозитории организации'],
+  ['org members <org>', 'участники организации'],
+  ['org teams <org>', 'команды организации'],
+  ['pages enable OWNER/REPO [--branch]', 'включить GitHub Pages'],
+  ['pages status OWNER/REPO', 'статус GitHub Pages'],
+  ['user search "<запрос>"', 'поиск пользователей'],
+  ['repo archive OWNER/REPO', 'архивировать репозиторий'],
+  ['repo unarchive OWNER/REPO', 'разархивировать репозиторий'],
+  ['notifications', 'лента уведомлений'],
+  ['config set repo OWNER/REPO', 'сохранить дефолтный репозиторий'],
+  ['config show', 'показать настройки'],
   ['star OWNER/REPO', 'поставить звезду'],
   ['unstar OWNER/REPO', 'убрать звезду'],
   ['watch OWNER/REPO', 'подписаться на репозиторий'],
@@ -1180,7 +1585,7 @@ const COMMANDS = [
 ];
 
 function showHelp() {
-  console.log(u.color('\n🛠  GitHub Multitool v' + VERSION + ' — 60+ команд для разработчиков\n', 'bold'));
+  console.log(u.color('\n🛠  GitHub Multitool v' + VERSION + ' — 90+ команд для разработчиков\n', 'bold'));
   console.log('Использование: ght <команда> [аргументы]\n');
   console.log(u.color('АВТОРИЗАЦИЯ', 'blue'));
   console.log('  ght auth set <TOKEN>    # токен из GitHub → Settings → Developer settings');
@@ -1211,26 +1616,43 @@ async function main(argv) {
       'create': cmdRepoCreate, 'delete': cmdRepoDelete, 'view': cmdRepoView,
       'list': cmdReposList, 'search': cmdReposSearch, 'fork': cmdRepoFork,
       'topics': cmdRepoTopics, 'rename': cmdRepoRename, 'clone': cmdRepoClone,
-      'contributors': cmdRepoContributors, 'tree': cmdRepoTree
+      'contributors': cmdRepoContributors, 'tree': cmdRepoTree,
+      'archive': cmdRepoArchive, 'unarchive': cmdRepoUnarchive
     },
     'repos': { // алиас для repo (repo list / repos list — оба работают)
       'create': cmdRepoCreate, 'delete': cmdRepoDelete, 'view': cmdRepoView,
       'list': cmdReposList, 'search': cmdReposSearch, 'fork': cmdRepoFork,
       'topics': cmdRepoTopics, 'rename': cmdRepoRename, 'clone': cmdRepoClone,
-      'contributors': cmdRepoContributors, 'tree': cmdRepoTree
+      'contributors': cmdRepoContributors, 'tree': cmdRepoTree,
+      'archive': cmdRepoArchive, 'unarchive': cmdRepoUnarchive
     },
     'issue': {
       'create': cmdIssueCreate, 'list': cmdIssueList, 'close': cmdIssueClose,
       'open': cmdIssueOpen, 'view': cmdIssueView, 'comment': cmdIssueComment,
-      'assign': cmdIssueAssign, 'search': cmdIssueSearch
+      'assign': cmdIssueAssign, 'search': cmdIssueSearch,
+      'label': cmdIssueLabel, 'unlabel': cmdIssueUnlabel
     },
+    'org': { 'repos': cmdOrgRepos, 'members': cmdOrgMembers, 'teams': cmdOrgTeams },
+    'pages': { 'enable': cmdPagesEnable, 'status': cmdPagesStatus },
+    'user': { 'search': cmdUserSearch },
+    'notifications': cmdNotifications,
+    'config': { 'set': cmdConfigSet, 'show': cmdConfigShow },
     'pr': {
       'list': cmdPrList, 'create': cmdPrCreate, 'merge': cmdPrMerge,
-      'close': cmdPrClose, 'review': cmdPrReview, 'diff': cmdPrDiff, 'check': cmdPrCheck
+      'close': cmdPrClose, 'review': cmdPrReview, 'diff': cmdPrDiff, 'check': cmdPrCheck,
+      'files': cmdPrFiles, 'checkout': cmdPrCheckout, 'reviewers': cmdPrReviewers
     },
+    'label': { 'create': cmdLabelCreate },
     'gist': { 'create': cmdGistCreate, 'list': cmdGistList, 'delete': cmdGistDelete },
-    'actions': { 'list': cmdActionsList, 'rerun': cmdActionsRerun, 'cancel': cmdActionsCancel, 'logs': cmdActionsLogs },
-    'release': { 'create': cmdReleaseCreate, 'list': cmdReleaseList },
+    'actions': {
+      'list': cmdActionsList, 'rerun': cmdActionsRerun, 'cancel': cmdActionsCancel, 'logs': cmdActionsLogs,
+      'dispatch': cmdActionsDispatch, 'workflows': cmdActionsWorkflows,
+      'artifacts': cmdActionsArtifacts, 'download': cmdActionsDownload,
+      'secrets': { 'list': cmdActionsSecretsList, 'set': cmdActionsSecretsSet }
+    },
+    'tag': { 'list': cmdTagList, 'create': cmdTagCreate },
+    'branch': { 'list': cmdBranchList, 'create': cmdBranchCreate },
+    'release': { 'create': cmdReleaseCreate, 'list': cmdReleaseList, 'view': cmdReleaseView, 'upload': cmdReleaseUpload, 'delete': cmdReleaseDelete },
     'star': cmdStar, 'unstar': cmdUnstar, 'watch': cmdWatch, 'unwatch': cmdUnwatch,
     'follow': cmdFollow, 'unfollow': cmdUnfollow,
     'init': cmdInit, 'gitignore': cmdGitignore, 'readme': cmdReadme,
